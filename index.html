@@ -186,7 +186,9 @@
     animation:sp 0.8s linear infinite;vertical-align:-1px;margin-right:6px;
   }
   @keyframes sp{to{transform:rotate(360deg)}}
-  .candidates{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+  /* reserve the 3-candidate height so streaming analysis updates
+     don't shift the panel (and page) around while playing */
+  .candidates{display:flex;flex-direction:column;gap:8px;margin-bottom:14px;min-height:160px}
   .cand{
     display:flex;align-items:center;gap:12px;text-align:left;width:100%;
     background:var(--panel2);border:1px solid var(--line);border-radius:10px;
@@ -519,8 +521,17 @@ function renderMoves(){
   html += '</div>';
   box.innerHTML = html;
   box.querySelectorAll('.mv').forEach(b => b.addEventListener('click', () => jumpTo(Number(b.dataset.idx))));
+  // Keep the current move visible by scrolling ONLY this container.
+  // Never scrollIntoView here: it also scrolls the page viewport, and
+  // renderMoves() runs on every piece tap — on a phone that yanked the
+  // whole page down to the move list whenever a piece was pressed.
   const cur = box.querySelector('.mv.current');
-  if (cur) cur.scrollIntoView({ block:'nearest' });
+  if (cur){
+    const boxRect = box.getBoundingClientRect();
+    const curRect = cur.getBoundingClientRect();
+    if (curRect.top < boxRect.top) box.scrollTop += curRect.top - boxRect.top - 6;
+    else if (curRect.bottom > boxRect.bottom) box.scrollTop += curRect.bottom - boxRect.bottom + 6;
+  }
 }
 
 /* ---------------- moves ---------------- */
@@ -610,6 +621,10 @@ function pieceAt(square){
 }
 
 shellEl.addEventListener('pointerdown', e => {
+  // Board has touch-action:none; preventDefault also stops focus-scroll,
+  // text selection and compatibility mouse events — tapping or dragging
+  // a piece must never move the page.
+  e.preventDefault();
   if (pendingPromo) return;
   const sq = squareFromEvent(e);
   if (!sq) return;
@@ -639,6 +654,7 @@ shellEl.addEventListener('pointerdown', e => {
 });
 window.addEventListener('pointermove', e => {
   if (!drag) return;
+  e.preventDefault();
   if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 8) drag.moved = true;
   if (drag.moved){
     drag.ghost.style.display = 'block';
