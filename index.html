@@ -231,6 +231,16 @@
   .cand .pv{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
   .cand .score{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
   .score.pos{color:#a8c686}.score.neg{color:#e08a7e}
+  .cand .tag{
+    flex:none;font-size:11px;font-weight:800;letter-spacing:.03em;
+    background:var(--accent);color:var(--accent-ink);
+    padding:2px 7px;border-radius:999px;white-space:nowrap;
+  }
+  .manual-note{
+    background:var(--panel2);border:1px dashed var(--line);border-radius:10px;
+    padding:16px 14px;color:var(--muted);font-size:14.5px;line-height:1.5;
+  }
+  .manual-note strong{color:var(--ink)}
   .btn-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
   button.btn,select.btn{
     font:inherit;font-size:14px;font-weight:600;
@@ -305,8 +315,8 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>Simulasi Catur<span class="dot">.</span><span class="version-badge">v4</span></h1>
-    <p class="tagline">Kamu kendalikan kedua pemain — Stockfish menunjukkan gerakan terbaiknya.</p>
+    <h1>Simulasi Catur<span class="dot">.</span><span class="version-badge">v5</span></h1>
+    <p class="tagline">Kamu kendalikan kedua pemain — Stockfish memberi saran anti-remis khusus untuk Putih; Hitam kamu gerakkan manual.</p>
   </header>
 
   <div class="layout">
@@ -332,7 +342,7 @@
 
     <aside class="panel" aria-label="Panel analisis">
       <h2>Analisis Stockfish</h2>
-      <p class="sub">Tiga kandidat langkah terbaik untuk pemain yang sedang jalan. Ketuk kandidat untuk menyorot jalurnya — langkahnya tetap kamu yang mainkan.</p>
+      <p class="sub">Saran langkah hanya untuk Putih, dipilih anti-remis (main untuk menang). Hitam tanpa saran — kamu gerakkan manual. Ketuk kandidat untuk menyorot jalurnya.</p>
       <div class="engine-state" id="engine-state">Memuat mesin…</div>
       <div class="candidates" id="candidates"></div>
 
@@ -370,11 +380,11 @@
         <button class="btn" id="btn-load-fen">Muat</button>
         <button class="btn" id="btn-copy-fen">Salin FEN</button>
       </div>
-      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Aura emas = bidak langkah terbaik, jejak titik terang = jalurnya, dan <strong>kotak emas penuh menyala = berhenti di situ</strong>. Tanda lebih redup = kandidat 2 dan 3.</p>
+      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Saat Putih jalan: aura emas = bidak langkah terbaik anti-remis, jejak titik terang = jalurnya, dan <strong>kotak emas penuh menyala = berhenti di situ</strong>. Saat Hitam jalan tidak ada saran sama sekali.</p>
     </aside>
   </div>
 
-  <footer>Mesin: Stockfish 19 (lite, berjalan di perangkatmu) · Aturan langkah: chess.js · v4</footer>
+  <footer>Mesin: Stockfish 19 (lite, berjalan di perangkatmu) · Aturan langkah: chess.js · v5</footer>
 </div>
 
 <div class="promo-backdrop" id="promo">
@@ -404,7 +414,7 @@ let history = [];                 // [{fen, san, from, to}] after each move; ind
 let histIndex = -1;
 let startFen = chess.fen();
 let pendingPromo = null;          // {from,to}
-let focusedRank = null;           // candidate rank (1..3) tapped in the list, or null
+let focusedRank = null;           // DISPLAY candidate rank (1..3, anti-draw order) tapped, or null
 
 const files = ['a','b','c','d','e','f','g','h'];
 const sqName = (f, r) => files[f] + (r + 1); // f 0..7, r 0..7 (rank-1)
@@ -710,7 +720,10 @@ let analysis = { fen:null, lines:{}, depth:0, done:false };
 
 engine.onmessage = e => {
   const line = typeof e.data === 'string' ? e.data : '';
-  if (line === 'uciok'){ engine.postMessage('setoption name MultiPV value 3'); engine.postMessage('isready'); return; }
+  if (line === 'uciok'){ engine.postMessage('setoption name MultiPV value 5');
+    // Anti-draw: contempt makes the engine value a draw below 0 for the
+    // side to move. Unsupported options are ignored by Stockfish.
+    engine.postMessage('setoption name Contempt value 50'); engine.postMessage('isready'); return; }
   if (line === 'readyok'){
     engineReady = true;
     $('engine-state').textContent = 'Mesin siap.';
@@ -783,9 +796,15 @@ function maybeAnalyse(force){
 function clearAnalysis(){
   analysis = { fen:null, lines:{}, depth:0, done:false };
   focusedRank = null;
-  $('candidates').innerHTML = '';
+  $('candidates').innerHTML = (!gameOver() && chess.turn() === 'b')
+    ? '<div class="manual-note"><strong>Hitam jalan — manual.</strong><br>Tidak ada saran langkah untuk Hitam. Evaluasi tetap diperbarui.</div>'
+    : '';
   applyAuras();
-  if (engineReady && !gameOver()) $('engine-state').textContent = $('auto').checked ? 'Menganalisis…' : 'Analisis otomatis mati.';
+  if (engineReady && !gameOver()){
+    $('engine-state').textContent = chess.turn() === 'b'
+      ? 'Hitam jalan — manual.'
+      : ($('auto').checked ? 'Menganalisis…' : 'Analisis otomatis mati.');
+  }
 }
 
 /* score helpers: convert side-to-move score to White perspective */
@@ -824,6 +843,144 @@ function pvToSan(fen, pv, max){
     } catch { break; }
   }
   return out.join(' ');
+}
+
+/* ---- anti-draw ("anti remis") candidate selection, White only ----
+   Boss: suggestions only for White, and White plays for the win.
+   Raw MultiPV 5 lines are re-ranked with penalties for moves that
+   repeat a position, stalemate/draw, drift toward the 50-move rule,
+   simplify into a dead-equal endgame, or trade queens / mass-simplify
+   when the evaluation is near equal. Small bonus for keeping tension
+   (checks/captures in the line). Guard rail: a candidate more than
+   150cp worse than the engine's best is never promoted just to avoid
+   a draw, so the suggestion is never a blunder. */
+function positionKey(fen){
+  return fen.split(' ').slice(0, 4).join(' ');
+}
+function seenPositionCounts(){
+  const counts = new Map();
+  const add = fen => counts.set(positionKey(fen), (counts.get(positionKey(fen)) || 0) + 1);
+  add(startFen);
+  for (let i = 0; i <= histIndex && i < history.length; i++) add(history[i].fen);
+  return counts;
+}
+function scoreCp(line){
+  if (line.scoreType === 'mate'){
+    return line.scoreVal > 0 ? 100000 - line.scoreVal * 100
+                             : -100000 - line.scoreVal * 100;
+  }
+  return line.scoreVal;
+}
+function materialSummary(c){
+  const m = { w:{p:0,n:0,b:0,r:0,q:0}, b:{p:0,n:0,b:0,r:0,q:0} };
+  for (const row of c.board()) for (const p of row)
+    if (p && p.type !== 'k') m[p.color][p.type]++;
+  return m;
+}
+function antiDrawAdjustment(fen, line){
+  const uci = line.pv[0];
+  const from = uci.slice(0, 2), to = uci.slice(2, 4);
+  const before = new Chess(fen);
+  const moving = before.get(from);
+  const captured = before.get(to);
+  const after = new Chess(fen);
+  try {
+    if (!after.move({ from, to, promotion: uci[4] || undefined }))
+      return { penalty: 0, reasons: [] };
+  } catch { return { penalty: 0, reasons: [] }; }
+
+  let penalty = 0;
+  const reasons = [];
+  const evalCp = scoreCp(line); // White to move: already White perspective
+  const nearEqual = Math.abs(evalCp) <= 90;
+
+  // repetition of a position already seen in this game
+  const seen = seenPositionCounts();
+  const seenCount = seen.get(positionKey(after.fen())) || 0;
+  if (seenCount >= 2){ penalty += 520; reasons.push('pengulangan ketiga'); }
+  else if (seenCount === 1){ penalty += 175; reasons.push('mengulang posisi'); }
+
+  // immediate draw outcomes
+  if (after.isStalemate()){ penalty += 950; reasons.push('stalemate'); }
+  else if (after.isDraw() || after.isThreefoldRepetition() || after.isInsufficientMaterial()){
+    penalty += 950; reasons.push('langsung remis');
+  }
+
+  // drifting toward the 50-move rule without progress
+  const halfmove = Number(after.fen().split(' ')[4] || 0);
+  if (halfmove >= 70){
+    penalty += (halfmove - 60) * 4;
+    reasons.push('mendekati aturan 50 langkah');
+  }
+
+  // dead-equal endgames / simplification when near equal
+  const mb = materialSummary(before), ma = materialSummary(after);
+  const pawnsAfter = ma.w.p + ma.b.p;
+  const minorsW = ma.w.n + ma.w.b, minorsB = ma.b.n + ma.b.b;
+  if (pawnsAfter === 0 && ma.w.q + ma.b.q === 0 && ma.w.r + ma.b.r === 0 &&
+      minorsW <= 1 && minorsB <= 1){
+    penalty += 190; reasons.push('akhir remis');
+  } else if (nearEqual && pawnsAfter <= 2 && ma.w.q + ma.b.q === 0 &&
+             ma.w.r === ma.b.r && minorsW === minorsB){
+    penalty += 75; reasons.push('akhir datar');
+  }
+  const queensTraded = mb.w.q > 0 && mb.b.q > 0 && ma.w.q === 0 && ma.b.q === 0;
+  if (queensTraded && (nearEqual || evalCp > 80)){
+    penalty += nearEqual ? 70 : 40;
+    reasons.push('tukar menteri');
+  }
+  if (nearEqual && captured && moving &&
+      VALUE[captured.type] >= 3 && VALUE[captured.type] <= VALUE[moving.type]){
+    penalty += Math.min(60, VALUE[captured.type] * 8);
+    reasons.push('tukar bidak');
+  }
+
+  // principal variation: perpetual/repetition cycles are drawish;
+  // checks and captures keep tension and winning chances alive
+  const sim = new Chess(fen);
+  const pvKeys = new Set([positionKey(fen)]);
+  let pvRepeat = false, tension = 0;
+  for (const step of line.pv.slice(0, 8)){
+    let mv;
+    try {
+      mv = sim.move({ from: step.slice(0,2), to: step.slice(2,4),
+                      promotion: step[4] || undefined });
+    } catch { break; }
+    if (!mv) break;
+    if (mv.captured) tension += 6;
+    if (sim.inCheck()) tension += 10;
+    const key = positionKey(sim.fen());
+    if (pvKeys.has(key) || (seen.get(key) || 0) >= 1) pvRepeat = true;
+    pvKeys.add(key);
+  }
+  if (pvRepeat){ penalty += 195; reasons.push('jalur pengulangan'); }
+  penalty -= Math.min(30, tension);
+
+  return { penalty, reasons };
+}
+function displayCandidates(){
+  // Suggestions exist ONLY for White. Black is moved manually.
+  if (!analysis.fen || analysis.fen.split(' ')[1] !== 'w') return [];
+  const raw = [];
+  for (let i = 1; i <= 5; i++){
+    const line = analysis.lines[i];
+    if (line && line.pv.length) raw.push({ rawRank: i, line, uci: line.pv[0] });
+  }
+  if (!raw.length) return [];
+  const bestCp = scoreCp(raw[0].line);
+  const eligible = raw.filter(c => c.rawRank === 1 || bestCp - scoreCp(c.line) <= 150);
+  const adjusted = eligible.map(c => {
+    const { penalty, reasons } = antiDrawAdjustment(analysis.fen, c.line);
+    return { ...c, penalty, reasons, adjustedScore: scoreCp(c.line) - penalty };
+  });
+  adjusted.sort((a, b) => b.adjustedScore - a.adjustedScore || a.rawRank - b.rawRank);
+  const rawBestPenalty = adjusted.find(c => c.rawRank === 1)?.penalty || 0;
+  return adjusted.slice(0, 3).map((c, i) => ({
+    ...c, displayRank: i + 1,
+    // tag only when re-ranking actually dodged a drawish engine #1,
+    // not for trivial tension-bonus reordering among equal moves
+    antiDrawPick: i === 0 && c.rawRank !== 1 && rawBestPenalty >= 60,
+  }));
 }
 
 /* ---- path overlay: dotted trail + glowing target square ----
@@ -1012,36 +1169,34 @@ function drawPaths(cands){
 }
 
 function applyAuras(){
-  // Glowing aura on the piece that can make each candidate move, plus
-  // its dotted path to the destination (drawPaths). Best move =
-  // strongest; candidates 2/3 fainter; a tapped candidate becomes the
-  // strong one. Nothing here ever moves a piece.
+  // Glowing aura on the piece that can make each displayed candidate
+  // move, plus its dotted path to the destination (drawPaths). White
+  // only — displayCandidates() is empty on Black's turn, so Black
+  // never gets an aura/path/destination. Nothing here moves a piece.
   boardEl.querySelectorAll('.sq').forEach(sq =>
     sq.classList.remove('aura-1', 'aura-2', 'aura-3', 'aura-focus'));
   if (!analysis.fen || analysis.fen !== chess.fen()){
     overlayEl.innerHTML = '';
     return;
   }
-  const rankBySquare = new Map(); // from-square -> best (lowest) rank
+  const rankBySquare = new Map(); // from-square -> best display rank
   const cands = [];
-  for (let i = 1; i <= 3; i++){
-    const line = analysis.lines[i];
-    if (!line || !line.pv.length) continue;
-    const uci = line.pv[0];
-    const from = uci.slice(0, 2);
-    if (!rankBySquare.has(from)) rankBySquare.set(from, i);
+  for (const c of displayCandidates()){
+    const from = c.uci.slice(0, 2);
+    if (!rankBySquare.has(from)) rankBySquare.set(from, c.displayRank);
     const strength = focusedRank
-      ? (i === focusedRank ? 'strong' : 'faint')
-      : (i === 1 ? 'strong' : i === 2 ? 'mid' : 'faint');
-    cands.push({ rank: i, uci, strength });
+      ? (c.displayRank === focusedRank ? 'strong' : 'faint')
+      : (c.displayRank === 1 ? 'strong' : c.displayRank === 2 ? 'mid' : 'faint');
+    cands.push({ rank: c.displayRank, uci: c.uci, strength });
   }
   for (const [name, rank] of rankBySquare){
     const el = boardEl.querySelector(`.sq[data-square="${name}"]`);
     if (el) el.classList.add('aura-' + rank);
   }
-  if (focusedRank && analysis.lines[focusedRank]?.pv.length){
+  const focused = displayCandidates().find(c => c.displayRank === focusedRank);
+  if (focused){
     const fromEl = boardEl.querySelector(
-      `.sq[data-square="${analysis.lines[focusedRank].pv[0].slice(0,2)}"]`);
+      `.sq[data-square="${focused.uci.slice(0,2)}"]`);
     if (fromEl) fromEl.classList.add('aura-focus');
   }
   drawPaths(cands);
@@ -1050,23 +1205,38 @@ function applyAuras(){
 function updateEngineUI(){
   const fen = analysis.fen;
   if (!fen) return;
-  const turnName = chess.turn() === 'w' ? 'Putih' : 'Hitam';
+  const turn = fen.split(' ')[1];
+  const box = $('candidates');
+  // Evaluation bar follows the engine's raw best line for BOTH sides,
+  // even though move suggestions are White-only.
+  const rawBest = analysis.lines[1];
+  if (rawBest){
+    const ws = whiteScore(rawBest, fen);
+    $('eval-fill').style.width = evalPercent(ws) + '%';
+    $('eval-score').textContent = formatScore(ws);
+  }
+
+  if (turn === 'b'){
+    // Black: manual, no aura/path/destination/candidates of any kind.
+    box.innerHTML = '<div class="manual-note"><strong>Hitam jalan — manual.</strong><br>Tidak ada saran langkah untuk Hitam. Evaluasi tetap diperbarui.</div>';
+    $('engine-state').innerHTML = (searching || queuedFen)
+      ? `<span class="spin"></span>Hitam jalan — manual. Memperbarui evaluasi… kedalaman ${analysis.depth || '…'}`
+      : `Hitam jalan — manual (tanpa saran langkah). Evaluasi kedalaman ${analysis.depth}.`;
+    applyAuras();
+    return;
+  }
+
   if (searching || queuedFen){
     $('engine-state').innerHTML =
-      `<span class="spin"></span>Menganalisis untuk ${turnName}… kedalaman ${analysis.depth || '…'}`;
+      `<span class="spin"></span>Menganalisis anti-remis untuk Putih… kedalaman ${analysis.depth || '…'}`;
   } else if (analysis.done){
-    $('engine-state').textContent = `Analisis selesai (kedalaman ${analysis.depth}). Giliran ${turnName}.`;
+    $('engine-state').textContent = `Analisis selesai (kedalaman ${analysis.depth}). Giliran Putih — saran anti-remis.`;
   }
-  // candidates
-  const box = $('candidates');
   box.innerHTML = '';
-  let bestWs = null;
-  for (let i = 1; i <= 3; i++){
-    const line = analysis.lines[i];
-    if (!line) continue;
-    const ws = whiteScore(line, fen);
-    if (i === 1) bestWs = ws;
-    const uci = line.pv[0];
+  for (const cand of displayCandidates()){
+    const i = cand.displayRank;
+    const ws = whiteScore(cand.line, fen);
+    const uci = cand.uci;
     const from = uci.slice(0, 2), to = uci.slice(2, 4);
     const piece = new Chess(fen).get(from);
     const where = (piece ? PIECE_NAME[piece.type] + ' ' : '') + from + ' → ' + to +
@@ -1074,16 +1244,21 @@ function updateEngineUI(){
     const btn = document.createElement('button');
     btn.className = 'cand' + (i === 1 ? ' best' : '') + (focusedRank === i ? ' focused' : '');
     btn.dataset.rank = i;
+    btn.dataset.uci = uci;
     const scoreTxt = formatScore(ws);
+    // Mark the anti-draw pick when re-ranking promoted it over the
+    // engine's raw #1; scores shown stay the engine's own.
+    const tag = cand.antiDrawPick
+      ? '<span class="tag">anti-remis</span>' : '';
     btn.innerHTML =
       `<span class="rank">${i}</span>` +
-      `<span class="san">${uciToSan(fen, uci)}</span>` +
+      `<span class="san">${uciToSan(fen, uci)}</span>` + tag +
       `<span class="where">${where}</span>` +
-      `<span class="pv">${pvToSan(fen, line.pv, 5)}</span>` +
+      `<span class="pv">${pvToSan(fen, cand.line.pv, 5)}</span>` +
       `<span class="score ${ws.val >= 0 ? 'pos' : 'neg'}">${scoreTxt}</span>`;
     btn.title = 'Sorot jalur langkah ini di papan (tidak menjalankan langkah)';
     btn.addEventListener('click', () => {
-      // Focus only: highlight this candidate's piece aura + target ring.
+      // Focus only: highlight this candidate's piece aura + target.
       // The move itself is always played by hand on the board.
       focusedRank = focusedRank === i ? null : i;
       box.querySelectorAll('.cand').forEach(c =>
@@ -1092,14 +1267,10 @@ function updateEngineUI(){
     });
     box.appendChild(btn);
   }
-  if (bestWs){
-    $('eval-fill').style.width = evalPercent(bestWs) + '%';
-    $('eval-score').textContent = formatScore(bestWs);
-  }
   applyAuras();
 }
 
-/* ---------------- controls ---------------- */
+/* ---------------- controls/* ---------------- controls ---------------- */
 $('btn-analyse').addEventListener('click', analyse);
 $('depth').addEventListener('change', () => analyse());
 $('auto').addEventListener('change', () => { if ($('auto').checked) analyse(); });
