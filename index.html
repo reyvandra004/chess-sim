@@ -155,10 +155,23 @@
     100%{transform:scale(1.14);opacity:0}
   }
   #path-overlay .ghost-piece{animation:ghostBob 1.6s ease-in-out infinite}
-  @keyframes ghostBob{0%,100%{opacity:.52}50%{opacity:.85}}
+  @keyframes ghostBob{0%,100%{opacity:.82}50%{opacity:1}}
+  /* destination square: FULL square blazing gold so "stop HERE" is
+     unmissable at a glance, on light and dark squares alike */
+  #path-overlay .dest-square{animation:destPulse 1s ease-in-out infinite alternate}
+  @keyframes destPulse{from{opacity:.78}to{opacity:1}}
+  #path-overlay .dest-frame{animation:destPulse .7s ease-in-out infinite alternate}
+  .version-badge{
+    display:inline-block;vertical-align:middle;margin-left:10px;
+    background:var(--accent);color:var(--accent-ink);
+    font-family:ui-sans-system,system-ui,sans-serif;
+    font-size:13px;font-weight:800;letter-spacing:.04em;
+    padding:2px 9px;border-radius:999px;
+  }
   @media (prefers-reduced-motion: reduce){
     .sq.aura-1::after,.sq.aura-2::after,.sq.aura-3::after,.sq.aura-focus::after,
-    #path-overlay .trail-dot,#path-overlay .target-pulse,#path-overlay .ghost-piece{animation:none}
+    #path-overlay .trail-dot,#path-overlay .target-pulse,#path-overlay .ghost-piece,
+    #path-overlay .dest-square,#path-overlay .dest-frame{animation:none}
   }
   .drag-ghost{
     position:fixed;z-index:60;pointer-events:none;line-height:1;
@@ -292,7 +305,7 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>Simulasi Catur<span class="dot">.</span></h1>
+    <h1>Simulasi Catur<span class="dot">.</span><span class="version-badge">v4</span></h1>
     <p class="tagline">Kamu kendalikan kedua pemain — Stockfish menunjukkan gerakan terbaiknya.</p>
   </header>
 
@@ -357,11 +370,11 @@
         <button class="btn" id="btn-load-fen">Muat</button>
         <button class="btn" id="btn-copy-fen">Salin FEN</button>
       </div>
-      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Aura emas = bidak langkah terbaik, jejak titik emas = jalurnya, dan bayangan bidak di kotak menyala = tujuannya. Jejak lebih tipis = kandidat 2 dan 3.</p>
+      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Aura emas = bidak langkah terbaik, jejak titik terang = jalurnya, dan <strong>kotak emas penuh menyala = berhenti di situ</strong>. Tanda lebih redup = kandidat 2 dan 3.</p>
     </aside>
   </div>
 
-  <footer>Mesin: Stockfish 19 (lite, berjalan di perangkatmu) · Aturan langkah: chess.js</footer>
+  <footer>Mesin: Stockfish 19 (lite, berjalan di perangkatmu) · Aturan langkah: chess.js · v4</footer>
 </div>
 
 <div class="promo-backdrop" id="promo">
@@ -861,9 +874,9 @@ function routeDots(from, to, pieceType){
 }
 
 const PATH_STYLE = {
-  strong: { opacity: 1,    dotR: 11,  ringW: 7, ringFill: .22, glow: 'drop-shadow(0 0 7px rgba(255,200,60,.95))' },
-  mid:    { opacity: .55,  dotR: 8.5, ringW: 5, ringFill: .12, glow: 'drop-shadow(0 0 4px rgba(255,200,60,.7))' },
-  faint:  { opacity: .34,  dotR: 7.5, ringW: 4, ringFill: .08, glow: 'none' },
+  strong: { opacity: 1,   dotR: 14, destFill: .8,  frameW: 8, ringW: 7, glow: 'drop-shadow(0 0 9px rgba(255,196,0,1))' },
+  mid:    { opacity: .62, dotR: 10, destFill: .42, frameW: 5, ringW: 5, glow: 'drop-shadow(0 0 5px rgba(255,200,60,.8))' },
+  faint:  { opacity: .42, dotR: 8.5, destFill: .26, frameW: 4, ringW: 4, glow: 'none' },
 };
 
 function drawPaths(cands){
@@ -882,52 +895,117 @@ function drawPaths(cands){
     g.setAttribute('opacity', st.opacity);
     if (st.glow !== 'none') g.style.filter = st.glow;
 
-    // dotted trail along the route, flowing toward the target
+    const t = sqCenterXY(to);
+
+    /* DESTINATION SQUARE — full square blazing gold. Boss couldn't tell
+       where to stop with just a ring, so the whole square lights up:
+       gold fill, dark outer border + white inner frame (contrast on
+       light AND dark squares), concentric target rings, crosshair,
+       coordinate label, and a big ghost piece. "Stop HERE." */
+    const dest = document.createElementNS(SVGNS, 'rect');
+    dest.setAttribute('class', 'dest-square target-glow');
+    dest.setAttribute('x', t.x - 50); dest.setAttribute('y', t.y - 50);
+    dest.setAttribute('width', 100); dest.setAttribute('height', 100);
+    dest.setAttribute('fill', `rgba(255,196,0,${st.destFill})`);
+    dest.setAttribute('stroke', '#5c3a00');
+    dest.setAttribute('stroke-width', st.frameW);
+    g.appendChild(dest);
+    const frame = document.createElementNS(SVGNS, 'rect');
+    frame.setAttribute('class', 'dest-frame');
+    frame.setAttribute('x', t.x - 41); frame.setAttribute('y', t.y - 41);
+    frame.setAttribute('width', 82); frame.setAttribute('height', 82);
+    frame.setAttribute('fill', 'none');
+    frame.setAttribute('stroke', '#ffffff');
+    frame.setAttribute('stroke-width', strength === 'strong' ? 5 : 3);
+    g.appendChild(frame);
+
+    // dotted trail along the route, flowing toward the target.
+    // Big dots with a white core + gold halo so they never read as
+    // black/dark on dark squares.
     routeDots(from, to, piece.type).forEach((p, i) => {
+      const halo = document.createElementNS(SVGNS, 'circle');
+      halo.setAttribute('class', 'trail-dot');
+      halo.setAttribute('cx', p.x); halo.setAttribute('cy', p.y);
+      halo.setAttribute('r', st.dotR + 6);
+      halo.setAttribute('fill', 'rgba(255,196,0,.45)');
+      halo.style.animationDelay = (i * 0.1) + 's';
+      g.appendChild(halo);
       const c = document.createElementNS(SVGNS, 'circle');
       c.setAttribute('class', 'trail-dot');
       c.setAttribute('cx', p.x); c.setAttribute('cy', p.y);
       c.setAttribute('r', st.dotR);
-      c.setAttribute('fill', '#ffd24a');
-      c.setAttribute('stroke', 'rgba(122,84,0,.6)');
-      c.setAttribute('stroke-width', '2');
+      c.setAttribute('fill', '#ffcf3d');
+      c.setAttribute('stroke', '#ffffff');
+      c.setAttribute('stroke-width', '3.5');
       c.style.animationDelay = (i * 0.1) + 's';
       g.appendChild(c);
+      const core = document.createElementNS(SVGNS, 'circle');
+      core.setAttribute('class', 'trail-dot');
+      core.setAttribute('cx', p.x); core.setAttribute('cy', p.y);
+      core.setAttribute('r', st.dotR * 0.45);
+      core.setAttribute('fill', '#ffffff');
+      core.style.animationDelay = (i * 0.1) + 's';
+      g.appendChild(core);
     });
 
-    // glowing target square: filled disc + ring + expanding pulse
-    const t = sqCenterXY(to);
-    const disc = document.createElementNS(SVGNS, 'circle');
-    disc.setAttribute('class', 'target-glow');
-    disc.setAttribute('cx', t.x); disc.setAttribute('cy', t.y);
-    disc.setAttribute('r', 42);
-    disc.setAttribute('fill', `rgba(255,210,74,${st.ringFill})`);
-    disc.setAttribute('stroke', '#ffd24a');
-    disc.setAttribute('stroke-width', st.ringW);
-    g.appendChild(disc);
+    // concentric target rings + crosshair centred on the destination
+    for (const r of [38, 25]){
+      const ring = document.createElementNS(SVGNS, 'circle');
+      ring.setAttribute('class', 'target-ring');
+      ring.setAttribute('cx', t.x); ring.setAttribute('cy', t.y);
+      ring.setAttribute('r', r);
+      ring.setAttribute('fill', 'none');
+      ring.setAttribute('stroke', r === 38 ? '#ffffff' : '#5c3a00');
+      ring.setAttribute('stroke-width', strength === 'strong' ? 5 : 3);
+      g.appendChild(ring);
+    }
+    const cross = document.createElementNS(SVGNS, 'path');
+    cross.setAttribute('class', 'target-crosshair');
+    cross.setAttribute('d',
+      `M ${t.x - 46} ${t.y} H ${t.x - 30} M ${t.x + 30} ${t.y} H ${t.x + 46} ` +
+      `M ${t.x} ${t.y - 46} V ${t.y - 30} M ${t.x} ${t.y + 30} V ${t.y + 46}`);
+    cross.setAttribute('stroke', '#ffffff');
+    cross.setAttribute('stroke-width', strength === 'strong' ? 6 : 4);
+    cross.setAttribute('stroke-linecap', 'round');
+    g.appendChild(cross);
     if (strength === 'strong'){
       const pulse = document.createElementNS(SVGNS, 'circle');
       pulse.setAttribute('class', 'target-pulse');
       pulse.setAttribute('cx', t.x); pulse.setAttribute('cy', t.y);
-      pulse.setAttribute('r', 42);
+      pulse.setAttribute('r', 44);
       pulse.setAttribute('fill', 'none');
-      pulse.setAttribute('stroke', '#ffe08a');
-      pulse.setAttribute('stroke-width', '5');
+      pulse.setAttribute('stroke', '#ffffff');
+      pulse.setAttribute('stroke-width', '6');
       g.appendChild(pulse);
     }
 
-    // ghost of the piece on the destination square
+    // big ghost of the piece on the destination square, thick
+    // contrasting outline so it pops on the gold fill either colour
     const ghost = document.createElementNS(SVGNS, 'text');
     ghost.setAttribute('class', 'ghost-piece');
-    ghost.setAttribute('x', t.x); ghost.setAttribute('y', t.y + 4);
+    ghost.setAttribute('x', t.x); ghost.setAttribute('y', t.y + 5);
     ghost.setAttribute('text-anchor', 'middle');
     ghost.setAttribute('dominant-baseline', 'central');
-    ghost.setAttribute('font-size', '80');
-    ghost.setAttribute('fill', piece.color === 'w' ? '#fff6da' : '#241d10');
-    ghost.setAttribute('stroke', '#ffce54');
-    ghost.setAttribute('stroke-width', '2');
+    ghost.setAttribute('font-size', '88');
+    ghost.setAttribute('fill', piece.color === 'w' ? '#ffffff' : '#141414');
+    ghost.setAttribute('stroke', piece.color === 'w' ? '#5c3a00' : '#ffffff');
+    ghost.setAttribute('stroke-width', '3');
+    ghost.setAttribute('paint-order', 'stroke');
     ghost.textContent = GLYPH[uci[4] || piece.type];
     g.appendChild(ghost);
+
+    // coordinate label in the corner: literally "E4" = stop here
+    const label = document.createElementNS(SVGNS, 'text');
+    label.setAttribute('class', 'dest-label');
+    label.setAttribute('x', t.x - 44); label.setAttribute('y', t.y - 26);
+    label.setAttribute('font-size', strength === 'strong' ? '27' : '22');
+    label.setAttribute('font-weight', '800');
+    label.setAttribute('fill', '#201600');
+    label.setAttribute('stroke', '#ffffff');
+    label.setAttribute('stroke-width', '4');
+    label.setAttribute('paint-order', 'stroke');
+    label.textContent = to.toUpperCase();
+    g.appendChild(label);
 
     overlayEl.appendChild(g);
   }
