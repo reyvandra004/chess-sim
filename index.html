@@ -140,14 +140,25 @@
     filter:drop-shadow(0 0 6px rgba(255,238,170,1)) drop-shadow(0 0 16px rgba(255,205,70,1)) drop-shadow(0 0 30px rgba(255,180,40,.95));
   }
   @keyframes auraPulse{from{opacity:.62}to{opacity:1}}
-  @media (prefers-reduced-motion: reduce){
-    .sq.aura-1::after,.sq.aura-2::after,.sq.aura-3::after,.sq.aura-focus::after{animation:none}
+  /* dotted trail + glowing target: WHERE each candidate piece goes.
+     SVG overlay above the squares; never intercepts taps. */
+  #path-overlay{position:absolute;inset:0;width:100%;height:100%;z-index:4;pointer-events:none}
+  #path-overlay .trail-dot{animation:trailFlow 1.1s ease-in-out infinite}
+  @keyframes trailFlow{0%,100%{opacity:.28}50%{opacity:1}}
+  #path-overlay .target-pulse{
+    transform-box:fill-box;transform-origin:center;
+    animation:targetPulse 1.15s ease-in-out infinite;
   }
-  /* soft target marker for the focused candidate only */
-  .target-ring{
-    position:absolute;inset:5%;border-radius:50%;z-index:2;pointer-events:none;
-    border:.9cqw dashed rgba(255,208,74,.9);
-    box-shadow:inset 0 0 14px rgba(255,192,64,.45);
+  @keyframes targetPulse{
+    0%{transform:scale(.7);opacity:.95}
+    70%{transform:scale(1.14);opacity:0}
+    100%{transform:scale(1.14);opacity:0}
+  }
+  #path-overlay .ghost-piece{animation:ghostBob 1.6s ease-in-out infinite}
+  @keyframes ghostBob{0%,100%{opacity:.52}50%{opacity:.85}}
+  @media (prefers-reduced-motion: reduce){
+    .sq.aura-1::after,.sq.aura-2::after,.sq.aura-3::after,.sq.aura-focus::after,
+    #path-overlay .trail-dot,#path-overlay .target-pulse,#path-overlay .ghost-piece{animation:none}
   }
   .drag-ghost{
     position:fixed;z-index:60;pointer-events:none;line-height:1;
@@ -293,6 +304,7 @@
       </div>
       <div class="board-shell" id="board-shell">
         <div class="board" id="board"></div>
+        <svg id="path-overlay" viewBox="0 0 800 800" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
       <div class="player-row" id="row-bottom">
         <span class="turn-dot"></span><span class="who" id="who-bottom">Putih</span>
@@ -307,7 +319,7 @@
 
     <aside class="panel" aria-label="Panel analisis">
       <h2>Analisis Stockfish</h2>
-      <p class="sub">Tiga kandidat langkah terbaik untuk pemain yang sedang jalan. Ketuk kandidat untuk menyorot bidaknya — langkahnya tetap kamu yang mainkan.</p>
+      <p class="sub">Tiga kandidat langkah terbaik untuk pemain yang sedang jalan. Ketuk kandidat untuk menyorot jalurnya — langkahnya tetap kamu yang mainkan.</p>
       <div class="engine-state" id="engine-state">Memuat mesin…</div>
       <div class="candidates" id="candidates"></div>
 
@@ -345,7 +357,7 @@
         <button class="btn" id="btn-load-fen">Muat</button>
         <button class="btn" id="btn-copy-fen">Salin FEN</button>
       </div>
-      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Aura emas berdenyut = bidak yang bisa membuat langkah terbaik; aura lebih tipis = kandidat 2 dan 3.</p>
+      <p class="hint">Ketuk bidak lalu ketuk kotak tujuan, atau seret bidaknya. Aura emas = bidak langkah terbaik, jejak titik emas = jalurnya, dan bayangan bidak di kotak menyala = tujuannya. Jejak lebih tipis = kandidat 2 dan 3.</p>
     </aside>
   </div>
 
@@ -801,40 +813,160 @@ function pvToSan(fen, pv, max){
   return out.join(' ');
 }
 
+/* ---- path overlay: dotted trail + glowing target square ----
+   Aura alone didn't say WHERE the piece goes, so each candidate also
+   gets a trail of glowing dots along the piece's actual route
+   (diagonal for a bishop, L for a knight, straight for rook/queen/
+   pawn/king incl. castling) ending in a pulsing ring with a ghost of
+   the piece on the destination square: "this bishop -> THIS square".
+   Best move = strong gold; candidates 2/3 fainter. A tapped candidate
+   becomes the strong one. Display only — nothing here moves a piece. */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const overlayEl = $('path-overlay');
+
+function sqCenterXY(name){
+  const f = files.indexOf(name[0]), r = Number(name[1]) - 1;
+  const col = orientation === 'w' ? f : 7 - f;
+  const row = orientation === 'w' ? 7 - r : r;
+  return { x: col * 100 + 50, y: row * 100 + 50 };
+}
+
+function routeDots(from, to, pieceType){
+  const a = sqCenterXY(from), b = sqCenterXY(to);
+  let corners = [a, b];
+  if (pieceType === 'n'){
+    // knight L-shape: long leg first, then the short leg
+    corners = Math.abs(b.x - a.x) > Math.abs(b.y - a.y)
+      ? [a, { x: b.x, y: a.y }, b]
+      : [a, { x: a.x, y: b.y }, b];
+  }
+  const segs = [];
+  let total = 0;
+  for (let i = 1; i < corners.length; i++){
+    const len = Math.hypot(corners[i].x - corners[i-1].x, corners[i].y - corners[i-1].y);
+    segs.push(len); total += len;
+  }
+  const pts = [];
+  // start clear of the piece itself, stop just short of the ghost
+  for (let d = 48; d < total - 36; d += 44){
+    let rem = d, i = 0;
+    while (rem > segs[i]){ rem -= segs[i]; i++; }
+    const t = segs[i] ? rem / segs[i] : 0;
+    pts.push({
+      x: corners[i].x + (corners[i+1].x - corners[i].x) * t,
+      y: corners[i].y + (corners[i+1].y - corners[i].y) * t,
+    });
+  }
+  return pts;
+}
+
+const PATH_STYLE = {
+  strong: { opacity: 1,    dotR: 11,  ringW: 7, ringFill: .22, glow: 'drop-shadow(0 0 7px rgba(255,200,60,.95))' },
+  mid:    { opacity: .55,  dotR: 8.5, ringW: 5, ringFill: .12, glow: 'drop-shadow(0 0 4px rgba(255,200,60,.7))' },
+  faint:  { opacity: .34,  dotR: 7.5, ringW: 4, ringFill: .08, glow: 'none' },
+};
+
+function drawPaths(cands){
+  overlayEl.innerHTML = '';
+  // faintest first so the strong trail draws on top
+  const order = { faint: 0, mid: 1, strong: 2 };
+  cands.sort((x, y) => order[x.strength] - order[y.strength]);
+  for (const { rank, uci, strength } of cands){
+    const from = uci.slice(0, 2), to = uci.slice(2, 4);
+    const piece = chess.get(from);
+    if (!piece) continue;
+    const st = PATH_STYLE[strength];
+    const g = document.createElementNS(SVGNS, 'g');
+    g.setAttribute('class', 'cand-path strength-' + strength);
+    g.dataset.rank = rank; g.dataset.from = from; g.dataset.to = to;
+    g.setAttribute('opacity', st.opacity);
+    if (st.glow !== 'none') g.style.filter = st.glow;
+
+    // dotted trail along the route, flowing toward the target
+    routeDots(from, to, piece.type).forEach((p, i) => {
+      const c = document.createElementNS(SVGNS, 'circle');
+      c.setAttribute('class', 'trail-dot');
+      c.setAttribute('cx', p.x); c.setAttribute('cy', p.y);
+      c.setAttribute('r', st.dotR);
+      c.setAttribute('fill', '#ffd24a');
+      c.setAttribute('stroke', 'rgba(122,84,0,.6)');
+      c.setAttribute('stroke-width', '2');
+      c.style.animationDelay = (i * 0.1) + 's';
+      g.appendChild(c);
+    });
+
+    // glowing target square: filled disc + ring + expanding pulse
+    const t = sqCenterXY(to);
+    const disc = document.createElementNS(SVGNS, 'circle');
+    disc.setAttribute('class', 'target-glow');
+    disc.setAttribute('cx', t.x); disc.setAttribute('cy', t.y);
+    disc.setAttribute('r', 42);
+    disc.setAttribute('fill', `rgba(255,210,74,${st.ringFill})`);
+    disc.setAttribute('stroke', '#ffd24a');
+    disc.setAttribute('stroke-width', st.ringW);
+    g.appendChild(disc);
+    if (strength === 'strong'){
+      const pulse = document.createElementNS(SVGNS, 'circle');
+      pulse.setAttribute('class', 'target-pulse');
+      pulse.setAttribute('cx', t.x); pulse.setAttribute('cy', t.y);
+      pulse.setAttribute('r', 42);
+      pulse.setAttribute('fill', 'none');
+      pulse.setAttribute('stroke', '#ffe08a');
+      pulse.setAttribute('stroke-width', '5');
+      g.appendChild(pulse);
+    }
+
+    // ghost of the piece on the destination square
+    const ghost = document.createElementNS(SVGNS, 'text');
+    ghost.setAttribute('class', 'ghost-piece');
+    ghost.setAttribute('x', t.x); ghost.setAttribute('y', t.y + 4);
+    ghost.setAttribute('text-anchor', 'middle');
+    ghost.setAttribute('dominant-baseline', 'central');
+    ghost.setAttribute('font-size', '80');
+    ghost.setAttribute('fill', piece.color === 'w' ? '#fff6da' : '#241d10');
+    ghost.setAttribute('stroke', '#ffce54');
+    ghost.setAttribute('stroke-width', '2');
+    ghost.textContent = GLYPH[uci[4] || piece.type];
+    g.appendChild(ghost);
+
+    overlayEl.appendChild(g);
+  }
+}
+
 function applyAuras(){
-  // Glowing aura on the piece that can make each candidate move.
-  // Best move = strongest pulsing gold aura; candidates 2/3 fainter.
-  // A tapped (focused) candidate gets the brightest aura plus a soft
-  // dashed ring on its target square. Nothing here ever moves a piece.
-  boardEl.querySelectorAll('.sq').forEach(sq => {
-    sq.classList.remove('aura-1', 'aura-2', 'aura-3', 'aura-focus');
-    const ring = sq.querySelector('.target-ring');
-    if (ring) ring.remove();
-  });
-  if (!analysis.fen || analysis.fen !== chess.fen()) return;
+  // Glowing aura on the piece that can make each candidate move, plus
+  // its dotted path to the destination (drawPaths). Best move =
+  // strongest; candidates 2/3 fainter; a tapped candidate becomes the
+  // strong one. Nothing here ever moves a piece.
+  boardEl.querySelectorAll('.sq').forEach(sq =>
+    sq.classList.remove('aura-1', 'aura-2', 'aura-3', 'aura-focus'));
+  if (!analysis.fen || analysis.fen !== chess.fen()){
+    overlayEl.innerHTML = '';
+    return;
+  }
   const rankBySquare = new Map(); // from-square -> best (lowest) rank
+  const cands = [];
   for (let i = 1; i <= 3; i++){
     const line = analysis.lines[i];
     if (!line || !line.pv.length) continue;
-    const from = line.pv[0].slice(0, 2);
+    const uci = line.pv[0];
+    const from = uci.slice(0, 2);
     if (!rankBySquare.has(from)) rankBySquare.set(from, i);
+    const strength = focusedRank
+      ? (i === focusedRank ? 'strong' : 'faint')
+      : (i === 1 ? 'strong' : i === 2 ? 'mid' : 'faint');
+    cands.push({ rank: i, uci, strength });
   }
   for (const [name, rank] of rankBySquare){
     const el = boardEl.querySelector(`.sq[data-square="${name}"]`);
     if (el) el.classList.add('aura-' + rank);
   }
-  const focused = focusedRank && analysis.lines[focusedRank];
-  if (focused && focused.pv.length){
-    const uci = focused.pv[0];
-    const fromEl = boardEl.querySelector(`.sq[data-square="${uci.slice(0,2)}"]`);
+  if (focusedRank && analysis.lines[focusedRank]?.pv.length){
+    const fromEl = boardEl.querySelector(
+      `.sq[data-square="${analysis.lines[focusedRank].pv[0].slice(0,2)}"]`);
     if (fromEl) fromEl.classList.add('aura-focus');
-    const toEl = boardEl.querySelector(`.sq[data-square="${uci.slice(2,4)}"]`);
-    if (toEl){
-      const ring = document.createElement('span');
-      ring.className = 'target-ring';
-      toEl.appendChild(ring);
-    }
   }
+  drawPaths(cands);
 }
 
 function updateEngineUI(){
@@ -871,7 +1003,7 @@ function updateEngineUI(){
       `<span class="where">${where}</span>` +
       `<span class="pv">${pvToSan(fen, line.pv, 5)}</span>` +
       `<span class="score ${ws.val >= 0 ? 'pos' : 'neg'}">${scoreTxt}</span>`;
-    btn.title = 'Sorot bidak ini di papan (tidak menjalankan langkah)';
+    btn.title = 'Sorot jalur langkah ini di papan (tidak menjalankan langkah)';
     btn.addEventListener('click', () => {
       // Focus only: highlight this candidate's piece aura + target ring.
       // The move itself is always played by hand on the board.
